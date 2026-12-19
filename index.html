@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Budżet">
+<meta name="theme-color" content="#1f8a5b">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="style.css">
+<title>Budżet</title>
+</head>
+<body>
+
+<!-- LOGOWANIE -->
+<section id="view-auth" class="view hidden">
+  <div class="card auth">
+    <h1>Budżet</h1>
+    <p class="muted">Zaloguj się, żeby zobaczyć wspólne finanse.</p>
+    <form id="auth-form">
+      <input id="auth-email" type="email" placeholder="E-mail" autocomplete="email" required>
+      <input id="auth-pass" type="password" placeholder="Hasło (min. 6 znaków)" autocomplete="current-password" minlength="6" required>
+      <button class="btn primary" type="submit" id="auth-login">Zaloguj</button>
+      <button class="btn" type="button" id="auth-register">Załóż konto</button>
+    </form>
+    <p id="auth-error" class="error"></p>
+  </div>
+</section>
+
+<!-- DOŁĄCZANIE DO GOSPODARSTWA -->
+<section id="view-house" class="view hidden">
+  <div class="card auth">
+    <h1>Wspólny budżet</h1>
+    <p class="muted">Jedna osoba tworzy budżet i dostaje kod. Druga wpisuje ten kod.</p>
+    <button class="btn primary" id="house-create">Utwórz nowy budżet</button>
+    <div class="divider">albo</div>
+    <form id="house-join-form">
+      <input id="house-code" placeholder="Kod od partnera" autocapitalize="characters" required>
+      <button class="btn" type="submit">Dołącz</button>
+    </form>
+    <p id="house-error" class="error"></p>
+    <button class="link" id="house-logout">Wyloguj</button>
+  </div>
+</section>
+
+<!-- GŁÓWNY EKRAN -->
+<section id="view-main" class="view hidden">
+  <header class="topbar">
+    <button class="icon-btn" id="month-prev" aria-label="Poprzedni miesiąc">‹</button>
+    <h2 id="month-label"></h2>
+    <button class="icon-btn" id="month-next" aria-label="Następny miesiąc">›</button>
+  </header>
+
+  <main>
+    <div class="card summary">
+      <div class="remaining-label">Zostało</div>
+      <div id="remaining" class="remaining">0,00 zł</div>
+      <div class="row">
+        <div><span class="muted">Przychody</span><b id="sum-income" class="pos">0,00 zł</b></div>
+        <div><span class="muted">Wydatki</span><b id="sum-expense" class="neg">0,00 zł</b></div>
+      </div>
+      <div class="bar big"><div id="spent-bar" class="fill"></div></div>
+    </div>
+
+    <h3>Kategorie</h3>
+    <div id="cat-list" class="card list"></div>
+
+    <h3>Transakcje</h3>
+    <div id="tx-list" class="card list"></div>
+  </main>
+
+  <nav class="tabbar">
+    <button class="tab" id="open-settings" aria-label="Ustawienia">⚙︎</button>
+    <button class="fab" id="open-add" aria-label="Dodaj">+</button>
+    <button class="tab" id="open-scan" aria-label="Skanuj paragon">📷</button>
+  </nav>
+</section>
+
+<!-- DODAWANIE / EDYCJA -->
+<dialog id="dlg-add">
+  <form method="dialog" id="add-form">
+    <h3 id="add-title">Nowa transakcja</h3>
+
+    <div class="seg" id="type-seg">
+      <button type="button" data-type="expense" class="on">Wydatek</button>
+      <button type="button" data-type="income">Przychód</button>
+    </div>
+
+    <label class="scan-row" id="scan-row">
+      <span>📷 Zeskanuj paragon</span>
+      <input id="receipt-input" type="file" accept="image/*" capture="environment">
+    </label>
+    <p id="scan-status" class="muted small"></p>
+
+    <label>Kwota (zł)
+      <input id="f-amount" inputmode="decimal" placeholder="0,00" required>
+    </label>
+
+    <label id="cat-label">Kategoria
+      <select id="f-category"></select>
+    </label>
+
+    <label>Opis (opcjonalnie)
+      <input id="f-note" placeholder="np. Biedronka">
+    </label>
+
+    <label>Data
+      <input id="f-date" type="date" required>
+    </label>
+
+    <div class="actions">
+      <button type="button" class="btn danger hidden" id="f-delete">Usuń</button>
+      <button type="button" class="btn" id="f-cancel">Anuluj</button>
+      <button type="submit" class="btn primary">Zapisz</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- USTAWIENIA -->
+<dialog id="dlg-settings">
+  <h3>Ustawienia</h3>
+  <p class="muted">Kod budżetu dla partnera:</p>
+  <div class="code" id="house-code-show"></div>
+  <button class="btn" id="copy-code">Skopiuj kod</button>
+
+  <h4>Dodaj kategorię</h4>
+  <form id="cat-form" class="inline">
+    <input id="new-cat" placeholder="np. Zwierzęta" required>
+    <button class="btn primary" type="submit">Dodaj</button>
+  </form>
+  <div id="cat-chips" class="chips"></div>
+
+  <div class="actions">
+    <button class="btn danger" id="logout">Wyloguj</button>
+    <button class="btn" id="settings-close">Zamknij</button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast"></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
