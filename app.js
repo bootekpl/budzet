@@ -25,6 +25,10 @@ const state = {
   txs: [],
   members: {},
   askedName: false,
+  handles: {},
+  wroteHandle: false,
+  stats: { mode: "month", anchor: firstOfMonth(new Date()), txs: [] },
+  unsubStats: null,
   editingId: null,
   type: "expense",
   unsubTx: null,
@@ -94,8 +98,9 @@ $("house-logout").addEventListener("click", doLogout);
 
 onAuthStateChanged(auth, async (user) => {
   state.user = user;
-  state.unsubTx?.(); state.unsubHouse?.();
-  state.unsubTx = state.unsubHouse = null;
+  state.unsubTx?.(); state.unsubHouse?.(); state.unsubStats?.();
+  state.unsubTx = state.unsubHouse = state.unsubStats = null;
+  state.askedName = false; state.wroteHandle = false;
   if (!user) { state.householdId = null; show("view-auth"); return; }
   try {
     const snap = await getDoc(doc(db, "users", user.uid));
@@ -152,6 +157,7 @@ $("house-join-form").addEventListener("submit", async (e) => {
 // ---------- Główny ekran ----------
 function startMain() {
   show("view-main");
+  showPanel("home");
   $("house-code-show").textContent = state.householdId;
 
   state.unsubHouse = onSnapshot(doc(db, "households", state.householdId), (snap) => {
@@ -160,6 +166,13 @@ function startMain() {
     renderCategoriesUI();
 
     state.members = snap.data()?.members || {};
+    state.handles = snap.data()?.handles || {};
+    // zapamiętaj początek e-maila, żeby stare wpisy (sprzed imion) też pokazywały imię
+    const prefix = (state.user.email || "").split("@")[0];
+    if (!snap.metadata.fromCache && !state.wroteHandle && state.handles[state.user.uid] !== prefix) {
+      state.wroteHandle = true;
+      updateDoc(doc(db, "households", state.householdId), { ["handles." + state.user.uid]: prefix }).catch(console.error);
+    }
     const mine = state.members[state.user.uid];
     if (mine && document.activeElement !== $("my-name")) $("my-name").value = mine;
     // przy pierwszym wejściu poproś o imię (dopiero po odpowiedzi serwera, nie z pamięci podręcznej)
@@ -170,6 +183,7 @@ function startMain() {
       toast("Ustaw swoje imię");
     }
     render();
+    if (!$("panel-stats").classList.contains("hidden")) renderStats();
   });
   subscribeMonth();
 }
@@ -209,7 +223,13 @@ function myName() {
 }
 // kto dodał transakcję: aktualne imię z listy członków, a dla starych wpisów zapisany tekst
 function nameFor(t) {
-  return (t.byUid && state.members[t.byUid]) || t.by || "";
+  if (t.byUid && state.members[t.byUid]) return state.members[t.byUid];
+  if (!t.byUid && t.by) {
+    // stary wpis: dopasuj zapisany początek e-maila do osoby, która ma już imię
+    const uid = Object.keys(state.handles).find((u) => state.handles[u] === t.by);
+    if (uid && state.members[uid]) return state.members[uid];
+  }
+  return t.by || "";
 }
 
 function render() {
@@ -436,8 +456,12 @@ $("name-form").addEventListener("submit", (e) => {
   const name = $("my-name").value.trim().slice(0, 30);
   if (!name) { toast("Wpisz imię"); return; }
   updateDoc(doc(db, "households", state.householdId), { ["members." + state.user.uid]: name })
-    .then(() => toast("Zapisano imię"))
     .catch((err) => { console.error(err); toast("Nie udało się zapisać imienia"); });
+  state.members[state.user.uid] = name; // od razu pokaż zmianę
+  render();
+  if (state.stats && !$("panel-stats").classList.contains("hidden")) renderStats();
+  $("dlg-settings").close();
+  toast("Zapisano imię");
 });
 
 function renderCategoriesUI() {
@@ -470,6 +494,253 @@ $("cat-form").addEventListener("submit", async (e) => {
   $("new-cat").value = "";
   toast("Dodano kategorię");
 });
+
+// ---------- Zakładki i statystyki ----------
+function showPanel(name) {
+  const stats = name === "stats";
+  $("panel-home").classList.toggle("hidden", stats);
+  $("panel-stats").classList.toggle("hidden", !stats);
+  $("tab-home").classList.toggle("on", !stats);
+  $("tab-stats").classList.toggle("on", stats);
+  window.scrollTo(0, 0);
+  if (stats) {
+    state.stats.anchor = firstOfMonth(state.month);
+    subscribeStats();
+  } else {
+    state.unsubStats?.();
+    state.unsubStats = null;
+  }
+}
+$("tab-home").addEventListener("click", () => showPanel("home"));
+$("tab-stats").addEventListener("click", () => showPanel("stats"));
+
+$("stats-seg").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-mode]");
+  if (!b || b.dataset.mode === state.stats.mode) return;
+  state.stats.mode = b.dataset.mode;
+  subscribeStats();
+});
+function shiftStats(n) {
+  const a = state.stats.anchor;
+  state.stats.anchor = state.stats.mode === "year"
+    ? new Date(a.getFullYear() + n, a.getMonth(), 1)
+    : new Date(a.getFullYear(), a.getMonth() + n, 1);
+  subscribeStats();
+}
+$("stats-prev").addEventListener("click", () => shiftStats(-1));
+$("stats-next").addEventListener("click", () => shiftStats(1));
+
+function statsRange() {
+  const a = state.stats.anchor;
+  if (state.stats.mode === "year") {
+    return { start: new Date(a.getFullYear(), 0, 1), end: new Date(a.getFullYear() + 1, 0, 1), label: String(a.getFullYear()) };
+  }
+  return {
+    start: new Date(a.getFullYear(), a.getMonth(), 1),
+    end: new Date(a.getFullYear(), a.getMonth() + 1, 1),
+    label: a.toLocaleDateString("pl-PL", { month: "long", year: "numeric" })
+  };
+}
+
+function subscribeStats() {
+  state.unsubStats?.();
+  state.stats.txs = [];
+  const { start, end } = statsRange();
+  const q = query(
+    collection(db, "households", state.householdId, "transactions"),
+    where("date", ">=", ymd(start)), where("date", "<", ymd(end)), orderBy("date", "desc")
+  );
+  state.unsubStats = onSnapshot(q, (snap) => {
+    state.stats.txs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    renderStats();
+  }, (err) => { console.error(err); toast("Błąd odczytu statystyk"); });
+  renderStats();
+}
+
+const PALETTE = ["#1f8a5b", "#3b82c4", "#e0a030", "#c8423b", "#8a5bc8", "#2bb3a6", "#d1639a", "#7b8a96"];
+const SVGNS = "http://www.w3.org/2000/svg";
+const moneyShort = new Intl.NumberFormat("pl-PL", { style: "currency", currency: "PLN", maximumFractionDigits: 0 });
+
+function svgEl(tag, attrs, text) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function renderStats() {
+  const { start, end, label } = statsRange();
+  $("stats-label").textContent = label;
+  for (const b of $("stats-seg").children) b.classList.toggle("on", b.dataset.mode === state.stats.mode);
+
+  const body = $("stats-body");
+  body.replaceChildren();
+  const txs = state.stats.txs;
+  const isYear = state.stats.mode === "year";
+  const daysInMonth = new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate();
+  const buckets = Array.from({ length: isYear ? 12 : daysInMonth }, () => ({ inc: 0, exp: 0 }));
+
+  let income = 0, expense = 0;
+  const byCat = new Map(), byPerson = new Map();
+  for (const t of txs) {
+    const d = new Date(t.date + "T12:00:00");
+    const b = buckets[isYear ? d.getMonth() : d.getDate() - 1];
+    if (!b) continue;
+    if (t.type === "income") { income += t.amountCents; b.inc += t.amountCents; }
+    else {
+      expense += t.amountCents; b.exp += t.amountCents;
+      byCat.set(t.category, (byCat.get(t.category) || 0) + t.amountCents);
+      const who = nameFor(t) || "Nieznane";
+      byPerson.set(who, (byPerson.get(who) || 0) + t.amountCents);
+    }
+  }
+  const balance = income - expense;
+
+  // średnie: do dziś w bieżącym okresie, w pełnych okresach całość
+  const now = new Date();
+  let avgLabel, avgVal;
+  if (isYear) {
+    const months = now.getFullYear() === start.getFullYear() ? now.getMonth() + 1 : 12;
+    avgLabel = "Średnio miesięcznie"; avgVal = expense / months;
+  } else {
+    const current = now.getFullYear() === start.getFullYear() && now.getMonth() === start.getMonth();
+    avgLabel = "Średnio dziennie"; avgVal = expense / (current ? now.getDate() : daysInMonth);
+  }
+
+  const tile = (k, v, cls, wide) => {
+    const t = el("div", "tile" + (wide ? " wide" : ""));
+    t.append(el("div", "k", k), el("div", "v " + (cls || ""), v));
+    return t;
+  };
+  const tiles = el("div", "tiles");
+  tiles.append(
+    tile("Przychody", fmt(income), "pos"),
+    tile("Wydatki", fmt(expense), "neg"),
+    tile(balance >= 0 ? "Zostało" : "Deficyt", fmt(Math.abs(balance)), balance >= 0 ? "pos" : "neg"),
+    tile("Oszczędności", income > 0 ? Math.round((balance / income) * 100) + "%" : "–"),
+    tile(avgLabel, fmt(Math.round(avgVal)), ""),
+    tile("Transakcje", String(txs.length), "")
+  );
+  body.append(tiles);
+
+  const block = (title) => {
+    body.append(el("h3", "", title));
+    const c = el("div", "card");
+    body.append(c);
+    return c;
+  };
+
+  if (!txs.length) {
+    block("Brak danych").append(el("div", "empty", "W tym okresie nie ma jeszcze transakcji."));
+    return;
+  }
+
+  // --- wydatki wg kategorii (wykres kołowy) ---
+  if (expense > 0) {
+    const card = block("Wydatki wg kategorii");
+    const entries = [...byCat.entries()].sort((a, b) => b[1] - a[1]);
+    const R = 38, C = 2 * Math.PI * R;
+    const svg = svgEl("svg", { viewBox: "0 0 100 100", class: "donut", role: "img", "aria-label": "Wydatki wg kategorii" });
+    svg.append(svgEl("circle", { cx: 50, cy: 50, r: R, fill: "none", stroke: "var(--line)", "stroke-width": 14 }));
+    let off = 0;
+    entries.forEach(([, cents], i) => {
+      const len = (cents / expense) * C;
+      svg.append(svgEl("circle", {
+        cx: 50, cy: 50, r: R, fill: "none", stroke: PALETTE[i % PALETTE.length], "stroke-width": 14,
+        "stroke-dasharray": `${len} ${C - len}`, "stroke-dashoffset": -off, transform: "rotate(-90 50 50)"
+      }));
+      off += len;
+    });
+    svg.append(svgEl("text", { x: 50, y: 47, class: "lbl" }, "Wydatki"));
+    svg.append(svgEl("text", { x: 50, y: 58, class: "val" }, moneyShort.format(expense / 100)));
+    const wrap = el("div", "donut-wrap");
+    wrap.append(svg);
+    card.append(wrap);
+
+    const legend = el("div", "legend");
+    entries.forEach(([cat, cents], i) => {
+      const row = el("div", "lrow");
+      const dot = el("span", "dot");
+      dot.style.background = PALETTE[i % PALETTE.length];
+      row.append(dot, el("span", "nm", cat),
+        el("span", "pc", Math.round((cents / expense) * 100) + "%"), el("span", "am", fmt(cents)));
+      legend.append(row);
+    });
+    card.append(legend);
+  }
+
+  // --- wykres słupkowy: dni (miesiąc) albo miesiące (rok) ---
+  {
+    const card = block(isYear ? "Przychody i wydatki wg miesięcy" : "Wydatki wg dni");
+    const max = Math.max(1, ...buckets.map((b) => (isYear ? Math.max(b.inc, b.exp) : b.exp)));
+    const bars = el("div", "bars" + (isYear ? " year" : ""));
+    const mk = (cents, inc) => {
+      const v = el("div", "bar-v" + (inc ? " inc" : ""));
+      v.style.height = cents > 0 ? Math.max(2, (cents / max) * 100) + "%" : "0";
+      return v;
+    };
+    buckets.forEach((b, i) => {
+      const col = el("div", "bcol");
+      const stack = el("div", "bstack");
+      if (isYear) stack.append(mk(b.inc, true), mk(b.exp, false)); else stack.append(mk(b.exp, false));
+      const lab = isYear
+        ? new Date(start.getFullYear(), i, 1).toLocaleDateString("pl-PL", { month: "narrow" })
+        : ((i + 1) === 1 || (i + 1) % 5 === 0 ? String(i + 1) : "");
+      col.append(stack, el("div", "blabel", lab));
+      col.addEventListener("click", () => {
+        if (isYear) {
+          const m = new Date(start.getFullYear(), i, 1).toLocaleDateString("pl-PL", { month: "long" });
+          toast(`${m}: +${fmt(b.inc)} / −${fmt(b.exp)}`);
+        } else {
+          toast(`${i + 1}. dnia: ${fmt(b.exp)}`);
+        }
+      });
+      bars.append(col);
+    });
+    card.append(bars);
+    if (isYear) {
+      const lg = el("div", "chart-legend");
+      const a = el("span"); const ai = el("i"); ai.style.background = "var(--green)"; a.append(ai, "Przychody");
+      const b2 = el("span"); const bi = el("i"); bi.style.background = "var(--red)"; b2.append(bi, "Wydatki");
+      lg.append(a, b2);
+      card.append(lg);
+    }
+  }
+
+  // --- kto ile wydał ---
+  if (byPerson.size >= 2) {
+    const card = block("Kto ile wydał");
+    [...byPerson.entries()].sort((a, b) => b[1] - a[1]).forEach(([who, cents]) => {
+      const row = el("div", "cat-row");
+      const top = el("div", "top");
+      top.append(el("span", "", who), el("b", "", `${fmt(cents)} · ${Math.round((cents / expense) * 100)}%`));
+      const bar = el("div", "bar");
+      const fill = el("div", "fill");
+      fill.style.width = (cents / expense) * 100 + "%";
+      bar.append(fill);
+      row.append(top, bar);
+      card.append(row);
+    });
+  }
+
+  // --- największe wydatki ---
+  const top = txs.filter((t) => t.type !== "income").sort((a, b) => b.amountCents - a.amountCents).slice(0, 5);
+  if (top.length) {
+    body.append(el("h3", "", "Największe wydatki"));
+    const list = el("div", "card list");
+    for (const t of top) {
+      const item = el("div", "item");
+      const l = el("div", "l");
+      l.append(el("div", "t", t.note || t.category));
+      const d = new Date(t.date + "T12:00:00").toLocaleDateString("pl-PL", { day: "numeric", month: "short" });
+      l.append(el("div", "s", [d, t.category, nameFor(t)].filter(Boolean).join(" · ")));
+      item.append(l, el("div", "amt", "−" + fmt(t.amountCents)));
+      item.addEventListener("click", () => openDialog(t));
+      list.append(item);
+    }
+    body.append(list);
+  }
+}
 
 // ---------- PWA ----------
 if ("serviceWorker" in navigator) {

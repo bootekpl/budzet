@@ -78,6 +78,7 @@
 
 <!-- GŁÓWNY EKRAN -->
 <section id="view-main" class="view hidden">
+ <div id="panel-home">
   <header class="topbar">
     <button class="icon-btn" id="month-prev" aria-label="Poprzedni miesiąc">‹</button>
     <h2 id="month-label"></h2>
@@ -101,11 +102,30 @@
     <h3>Transakcje</h3>
     <div id="tx-list" class="card list"></div>
   </main>
+ </div>
+
+ <!-- STATYSTYKI -->
+ <div id="panel-stats" class="hidden">
+  <header class="topbar">
+    <button class="icon-btn" id="stats-prev" aria-label="Poprzedni okres">‹</button>
+    <h2 id="stats-label"></h2>
+    <button class="icon-btn" id="stats-next" aria-label="Następny okres">›</button>
+  </header>
+  <main>
+    <div class="seg" id="stats-seg">
+      <button type="button" data-mode="month" class="on">Miesiąc</button>
+      <button type="button" data-mode="year">Rok</button>
+    </div>
+    <div id="stats-body"></div>
+  </main>
+ </div>
 
   <nav class="tabbar">
-    <button class="tab" id="open-settings" aria-label="Ustawienia">⚙︎</button>
+    <button class="tab on" id="tab-home" aria-label="Budżet"><span class="ic">🏠</span><small>Budżet</small></button>
+    <button class="tab" id="tab-stats" aria-label="Statystyki"><span class="ic">📊</span><small>Statystyki</small></button>
     <button class="fab" id="open-add" aria-label="Dodaj">+</button>
-    <button class="tab" id="open-scan" aria-label="Skanuj paragon">📷</button>
+    <button class="tab" id="open-scan" aria-label="Skanuj paragon"><span class="ic">📷</span><small>Skanuj</small></button>
+    <button class="tab" id="open-settings" aria-label="Ustawienia"><span class="ic">⚙︎</span><small>Ustawienia</small></button>
   </nav>
 </section>
 
