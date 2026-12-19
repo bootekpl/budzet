@@ -16,6 +16,35 @@
 </head>
 <body>
 
+<!-- Pokazuje błędy na ekranie zamiast pustej strony (przydatne na telefonie) -->
+<script>
+(function () {
+  function box(msg) {
+    var d = document.getElementById("boot-error");
+    if (!d) {
+      d = document.createElement("pre");
+      d.id = "boot-error";
+      d.style.cssText = "position:fixed;left:8px;right:8px;top:8px;z-index:999;background:#fff3f2;color:#8a1c14;border:1px solid #e0a29d;border-radius:10px;padding:12px;font:12px/1.4 ui-monospace,Menlo,monospace;white-space:pre-wrap;word-break:break-word;max-height:70vh;overflow:auto";
+      document.body.appendChild(d);
+    }
+    d.textContent += msg + "\n\n";
+  }
+  window.addEventListener("error", function (e) {
+    var t = e.target;
+    if (t && t !== window && (t.src || t.href)) box("Nie załadował się plik: " + (t.src || t.href));
+    else box("Błąd: " + e.message + (e.filename ? "\n" + e.filename + ":" + e.lineno : ""));
+  }, true);
+  window.addEventListener("unhandledrejection", function (e) {
+    box("Błąd (promise): " + ((e.reason && e.reason.message) || e.reason));
+  });
+  setTimeout(function () {
+    if (!document.querySelector(".view:not(.hidden)")) {
+      box("Aplikacja nie wystartowała w ciągu 5 sekund. Jeśli powyżej nie ma innego błędu, sprawdź połączenie z internetem i konfigurację w firebase-config.js.");
+    }
+  }, 5000);
+})();
+</script>
+
 <!-- LOGOWANIE -->
 <section id="view-auth" class="view hidden">
   <div class="card auth">
