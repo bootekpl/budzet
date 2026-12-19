@@ -1,7 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import {
   getAuth, onAuthStateChanged, signInWithEmailAndPassword,
-  createUserWithEmailAndPassword, signOut
+  createUserWithEmailAndPassword, signOut, sendPasswordResetEmail
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
@@ -38,6 +38,9 @@ const state = {
   search: { txs: [], unsub: null },
   stats: { mode: "month", anchor: firstOfMonth(new Date()), txs: [] },
   unsubStats: null,
+  carry: { on: false, from: "" },
+  carryCents: null,
+  unsubCarry: null,
   editingId: null,
   type: "expense",
   unsubTx: null,
@@ -73,6 +76,7 @@ if (firebaseConfig.apiKey === "WKLEJ_TUTAJ") {
 }
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
+auth.languageCode = "pl"; // wiadomość z linkiem do zmiany hasła przyjdzie po polsku
 const db = initializeFirestore(app, {
   localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
 });
@@ -106,14 +110,31 @@ $("auth-register").addEventListener("click", async () => {
     $("auth-error").textContent = AUTH_ERRORS[err.code] || "Nie udało się założyć konta.";
   }
 });
+$("auth-reset").addEventListener("click", async () => {
+  const input = $("auth-email"), info = $("auth-info"), errBox = $("auth-error");
+  info.textContent = ""; errBox.textContent = "";
+  const email = input.value.trim();
+  if (!email || !input.checkValidity()) {
+    errBox.textContent = "Wpisz swój adres e-mail w polu powyżej, a potem kliknij „Nie pamiętam hasła”.";
+    input.focus();
+    return;
+  }
+  try {
+    await sendPasswordResetEmail(auth, email);
+    info.textContent = "Jeśli konto z takim adresem istnieje, wysłaliśmy na niego link do ustawienia nowego hasła. Sprawdź też folder ze spamem.";
+  } catch (err) {
+    errBox.textContent = AUTH_ERRORS[err.code] || "Nie udało się wysłać wiadomości. Spróbuj za chwilę.";
+  }
+});
 const doLogout = () => signOut(auth);
 $("logout").addEventListener("click", doLogout);
 $("house-logout").addEventListener("click", doLogout);
 
 onAuthStateChanged(auth, async (user) => {
   state.user = user;
-  state.unsubTx?.(); state.unsubHouse?.(); state.unsubStats?.();
-  state.unsubTx = state.unsubHouse = state.unsubStats = null;
+  state.unsubTx?.(); state.unsubHouse?.(); state.unsubStats?.(); state.unsubCarry?.();
+  state.unsubTx = state.unsubHouse = state.unsubStats = state.unsubCarry = null;
+  state.carry = { on: false, from: "" }; state.carryCents = null;
   state.askedName = false; state.wroteHandle = false; state.recChecked = false;
   if (!user) { state.householdId = null; show("view-auth"); return; }
   try {
@@ -183,6 +204,12 @@ function startMain() {
     state.handles = snap.data()?.handles || {};
     state.recurring = snap.data()?.recurring || [];
     renderRecurring();
+
+    const c = snap.data()?.carry;
+    const newCarry = { on: !!c?.on, from: typeof c?.from === "string" ? c.from : "" };
+    const carryChanged = newCarry.on !== state.carry.on || newCarry.from !== state.carry.from;
+    state.carry = newCarry;
+    if (carryChanged) { renderCarrySettings(); subscribeCarry(); }
     // raz na uruchomienie (po odpowiedzi serwera) dodaj zaległe wpisy ze stałych pozycji
     if (!snap.metadata.fromCache && !state.recChecked) { state.recChecked = true; runRecurring(); }
     // zapamiętaj początek e-maila, żeby stare wpisy (sprzed imion) też pokazywały imię
@@ -218,8 +245,85 @@ function subscribeMonth() {
     state.txs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     render();
   }, (err) => { console.error(err); toast("Błąd odczytu danych"); });
+  subscribeCarry();
   render();
 }
+
+// ---------- Przenoszenie salda z poprzednich miesięcy ----------
+const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
+
+// czy dla oglądanego miesiąca saldo z wcześniejszych miesięcy się liczy
+function carryApplies() {
+  return state.carry.on && MONTH_KEY_RE.test(state.carry.from) && monthKeyOf(state.month) > state.carry.from;
+}
+
+// Saldo = przychody − wydatki ze wszystkich miesięcy od "from" do miesiąca poprzedzającego oglądany.
+// Liczone na bieżąco z transakcji, więc edycja lub usunięcie starego wpisu od razu je poprawia.
+function subscribeCarry() {
+  state.unsubCarry?.();
+  state.unsubCarry = null;
+  if (!carryApplies()) { state.carryCents = 0; render(); return; }
+  state.carryCents = null; // do czasu odpowiedzi pokazujemy "…", żeby nie mignęła zła kwota
+  const q = query(
+    collection(db, "households", state.householdId, "transactions"),
+    where("date", ">=", state.carry.from + "-01"), where("date", "<", ymd(state.month)), orderBy("date", "desc")
+  );
+  state.unsubCarry = onSnapshot(q, (snap) => {
+    let sum = 0;
+    snap.forEach((d) => {
+      const t = d.data();
+      sum += t.type === "income" ? t.amountCents : -t.amountCents;
+    });
+    state.carryCents = sum;
+    render();
+  }, (err) => { console.error(err); toast("Błąd odczytu salda z poprzednich miesięcy"); });
+  render();
+}
+
+function fillMonthSelect(sel, selected) {
+  const now = new Date();
+  const fmtM = new Intl.DateTimeFormat("pl-PL", { month: "long", year: "numeric" });
+  sel.replaceChildren();
+  for (let i = 1; i >= -60; i--) {
+    const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+    const o = document.createElement("option");
+    o.value = monthKeyOf(d);
+    o.textContent = fmtM.format(d);
+    sel.append(o);
+  }
+  if (selected && ![...sel.options].some((o) => o.value === selected)) {
+    const [y, m] = selected.split("-").map(Number);
+    const o = document.createElement("option");
+    o.value = selected;
+    o.textContent = fmtM.format(new Date(y, m - 1, 1));
+    sel.append(o);
+  }
+  if (selected) sel.value = selected;
+}
+
+function renderCarrySettings() {
+  $("carry-mode").value = state.carry.on ? "on" : "off";
+  $("carry-from-label").classList.toggle("hidden", !state.carry.on);
+  fillMonthSelect($("carry-from"), state.carry.from || monthKeyOf(new Date()));
+}
+
+function saveCarry(on, from) {
+  state.carry = { on, from };
+  updateDoc(doc(db, "households", state.householdId), { carry: { on, from } })
+    .catch((err) => { console.error(err); toast("Nie udało się zapisać ustawienia"); });
+  renderCarrySettings();
+  subscribeCarry();
+  if (!$("panel-stats").classList.contains("hidden")) renderStats();
+}
+$("carry-mode").addEventListener("change", () => {
+  const on = $("carry-mode").value === "on";
+  saveCarry(on, state.carry.from || monthKeyOf(new Date()));
+  toast(on ? "Saldo będzie przenoszone" : "Wyłączono przenoszenie salda");
+});
+$("carry-from").addEventListener("change", () => {
+  saveCarry(state.carry.on, $("carry-from").value);
+  toast("Zapisano");
+});
 
 $("month-prev").addEventListener("click", () => shiftMonth(-1));
 $("month-next").addEventListener("click", () => shiftMonth(1));
@@ -262,17 +366,24 @@ function render() {
       byCat.set(t.category, (byCat.get(t.category) || 0) + t.amountCents);
     }
   }
-  const remaining = income - expense;
+  const applies = carryApplies();
+  const loadingCarry = applies && state.carryCents == null;
+  const carry = applies && state.carryCents != null ? state.carryCents : 0;
+  const available = income + carry; // pieniądze do dyspozycji w tym miesiącu
+  const remaining = available - expense;
   const r = $("remaining");
-  r.textContent = fmt(remaining);
-  r.classList.toggle("neg", remaining < 0);
+  r.textContent = loadingCarry ? "…" : fmt(remaining);
+  r.classList.toggle("neg", !loadingCarry && remaining < 0);
   $("sum-income").textContent = fmt(income);
   $("sum-expense").textContent = fmt(expense);
+  $("carry-box").classList.toggle("hidden", !applies);
+  $("sum-carry").textContent = loadingCarry ? "…" : (carry > 0 ? "+" : carry < 0 ? "−" : "") + fmt(Math.abs(carry));
+  $("sum-carry").className = carry > 0 ? "pos" : carry < 0 ? "neg" : "";
 
   const bar = $("spent-bar");
-  const pct = income > 0 ? Math.min(100, (expense / income) * 100) : (expense > 0 ? 100 : 0);
-  bar.style.width = pct + "%";
-  bar.classList.toggle("over", expense > income);
+  const pct = available > 0 ? Math.min(100, (expense / available) * 100) : (expense > 0 ? 100 : 0);
+  bar.style.width = (loadingCarry ? 0 : pct) + "%";
+  bar.classList.toggle("over", !loadingCarry && expense > available);
 
   // kategorie
   const catList = $("cat-list");
@@ -637,7 +748,9 @@ function renderStats() {
   tiles.append(
     tile("Przychody", fmt(income), "pos"),
     tile("Wydatki", fmt(expense), "neg"),
-    tile(balance >= 0 ? "Zostało" : "Deficyt", fmt(Math.abs(balance)), balance >= 0 ? "pos" : "neg"),
+    // przy włączonym przenoszeniu salda statystyki pokazują wynik samego okresu, więc nazywamy to inaczej niż "Zostało"
+    tile(state.carry.on ? (balance >= 0 ? "Nadwyżka okresu" : "Niedobór okresu") : (balance >= 0 ? "Zostało" : "Deficyt"),
+      fmt(Math.abs(balance)), balance >= 0 ? "pos" : "neg"),
     tile("Oszczędności", income > 0 ? Math.round((balance / income) * 100) + "%" : "–"),
     tile(avgLabel, fmt(Math.round(avgVal)), ""),
     tile("Transakcje", String(txs.length), "")
