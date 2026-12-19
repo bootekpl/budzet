@@ -152,6 +152,14 @@
 <!-- USTAWIENIA -->
 <dialog id="dlg-settings">
   <h3>Ustawienia</h3>
+
+  <h4>Twoje imię</h4>
+  <p class="muted small">Pojawi się przy transakcjach, które dodajesz.</p>
+  <form id="name-form" class="inline">
+    <input id="my-name" placeholder="np. Kasia" maxlength="30" required>
+    <button class="btn primary" type="submit">Zapisz</button>
+  </form>
+
   <p class="muted">Kod budżetu dla partnera:</p>
   <div class="code" id="house-code-show"></div>
   <button class="btn" id="copy-code">Skopiuj kod</button>

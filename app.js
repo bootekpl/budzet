@@ -23,6 +23,8 @@ const state = {
   categories: DEFAULT_CATEGORIES,
   month: firstOfMonth(new Date()),
   txs: [],
+  members: {},
+  askedName: false,
   editingId: null,
   type: "expense",
   unsubTx: null,
@@ -156,6 +158,17 @@ function startMain() {
     const cats = snap.data()?.categories;
     state.categories = Array.isArray(cats) && cats.length ? cats : DEFAULT_CATEGORIES;
     renderCategoriesUI();
+
+    state.members = snap.data()?.members || {};
+    const mine = state.members[state.user.uid];
+    if (mine && document.activeElement !== $("my-name")) $("my-name").value = mine;
+    // przy pierwszym wejściu poproś o imię (dopiero po odpowiedzi serwera, nie z pamięci podręcznej)
+    if (!mine && !state.askedName && !snap.metadata.fromCache) {
+      state.askedName = true;
+      $("dlg-settings").showModal();
+      $("my-name").focus();
+      toast("Ustaw swoje imię");
+    }
     render();
   });
   subscribeMonth();
@@ -188,6 +201,15 @@ function el(tag, cls, text) {
   if (cls) e.className = cls;
   if (text != null) e.textContent = text;
   return e;
+}
+
+// imię bieżącej osoby (albo początek adresu e-mail, dopóki nie ustawi imienia)
+function myName() {
+  return state.members[state.user.uid] || (state.user.email || "").split("@")[0];
+}
+// kto dodał transakcję: aktualne imię z listy członków, a dla starych wpisów zapisany tekst
+function nameFor(t) {
+  return (t.byUid && state.members[t.byUid]) || t.by || "";
 }
 
 function render() {
@@ -242,7 +264,7 @@ function render() {
     const isInc = t.type === "income";
     l.append(el("div", "t", t.note || (isInc ? "Przychód" : t.category)));
     const d = new Date(t.date + "T12:00:00").toLocaleDateString("pl-PL", { day: "numeric", month: "short" });
-    l.append(el("div", "s", [d, isInc ? "przychód" : t.category, t.by].filter(Boolean).join(" · ")));
+    l.append(el("div", "s", [d, isInc ? "przychód" : t.category, nameFor(t)].filter(Boolean).join(" · ")));
     const amt = el("div", "amt " + (isInc ? "pos" : ""), (isInc ? "+" : "−") + fmt(t.amountCents));
     item.append(l, amt);
     item.addEventListener("click", () => openDialog(t));
@@ -311,13 +333,14 @@ $("add-form").addEventListener("submit", async (e) => {
     category: state.type === "income" ? "Przychód" : $("f-category").value,
     note: $("f-note").value.trim(),
     date: $("f-date").value,
-    by: (state.user.email || "").split("@")[0]
+    by: myName(),
+    byUid: state.user.uid
   };
   const col = collection(db, "households", state.householdId, "transactions");
   try {
     // zapis lokalny działa też offline; nie czekamy na serwer
     if (state.editingId) {
-      const { by, ...rest } = data;
+      const { by, byUid, ...rest } = data;
       updateDoc(doc(col, state.editingId), rest).catch(console.error);
     } else {
       addDoc(col, { ...data, createdAt: serverTimestamp() }).catch(console.error);
@@ -406,6 +429,15 @@ $("settings-close").addEventListener("click", () => $("dlg-settings").close());
 $("copy-code").addEventListener("click", async () => {
   try { await navigator.clipboard.writeText(state.householdId); toast("Skopiowano kod"); }
   catch { toast("Przytrzymaj kod, żeby go skopiować"); }
+});
+
+$("name-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const name = $("my-name").value.trim().slice(0, 30);
+  if (!name) { toast("Wpisz imię"); return; }
+  updateDoc(doc(db, "households", state.householdId), { ["members." + state.user.uid]: name })
+    .then(() => toast("Zapisano imię"))
+    .catch((err) => { console.error(err); toast("Nie udało się zapisać imienia"); });
 });
 
 function renderCategoriesUI() {
