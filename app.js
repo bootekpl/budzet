@@ -6,11 +6,14 @@ import {
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
   doc, getDoc, setDoc, deleteDoc, updateDoc, addDoc, collection, query, where,
-  orderBy, onSnapshot, serverTimestamp, arrayUnion, arrayRemove
+  orderBy, onSnapshot, serverTimestamp, arrayUnion, arrayRemove, getDocs, writeBatch, Timestamp
 } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 
 import { firebaseConfig } from "./firebase-config.js";
-import { parseAmountToCents, extractTotal, extractDate } from "./logic.js";
+import {
+  parseAmountToCents, extractTotal, extractDate,
+  recurringDue, monthKeyOf, norm, buildCsv, validTx, validDocId
+} from "./logic.js";
 
 const DEFAULT_CATEGORIES = ["Jedzenie", "Dom i rachunki", "Transport", "Zdrowie", "Rozrywka", "Ubrania", "Inne"];
 const $ = (id) => document.getElementById(id);
@@ -27,6 +30,12 @@ const state = {
   askedName: false,
   handles: {},
   wroteHandle: false,
+  recurring: [],
+  recChecked: false,
+  recRunning: false,
+  editingRec: null,
+  recType: "expense",
+  search: { txs: [], unsub: null },
   stats: { mode: "month", anchor: firstOfMonth(new Date()), txs: [] },
   unsubStats: null,
   editingId: null,
@@ -46,9 +55,14 @@ let toastTimer;
 function toast(msg) {
   const t = $("toast");
   t.textContent = msg;
+  // popover trafia na wierzch, więc komunikat jest widoczny także nad otwartymi oknami
+  try { if (t.showPopover && !t.matches(":popover-open")) t.showPopover(); } catch {}
   t.classList.add("show");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.remove("show"), 2400);
+  toastTimer = setTimeout(() => {
+    t.classList.remove("show");
+    setTimeout(() => { try { if (t.hidePopover && t.matches(":popover-open")) t.hidePopover(); } catch {} }, 300);
+  }, 2400);
 }
 
 // ---------- Firebase ----------
@@ -100,7 +114,7 @@ onAuthStateChanged(auth, async (user) => {
   state.user = user;
   state.unsubTx?.(); state.unsubHouse?.(); state.unsubStats?.();
   state.unsubTx = state.unsubHouse = state.unsubStats = null;
-  state.askedName = false; state.wroteHandle = false;
+  state.askedName = false; state.wroteHandle = false; state.recChecked = false;
   if (!user) { state.householdId = null; show("view-auth"); return; }
   try {
     const snap = await getDoc(doc(db, "users", user.uid));
@@ -167,6 +181,10 @@ function startMain() {
 
     state.members = snap.data()?.members || {};
     state.handles = snap.data()?.handles || {};
+    state.recurring = snap.data()?.recurring || [];
+    renderRecurring();
+    // raz na uruchomienie (po odpowiedzi serwera) dodaj zaległe wpisy ze stałych pozycji
+    if (!snap.metadata.fromCache && !state.recChecked) { state.recChecked = true; runRecurring(); }
     // zapamiętaj początek e-maila, żeby stare wpisy (sprzed imion) też pokazywały imię
     const prefix = (state.user.email || "").split("@")[0];
     if (!snap.metadata.fromCache && !state.wroteHandle && state.handles[state.user.uid] !== prefix) {
@@ -284,7 +302,7 @@ function render() {
     const isInc = t.type === "income";
     l.append(el("div", "t", t.note || (isInc ? "Przychód" : t.category)));
     const d = new Date(t.date + "T12:00:00").toLocaleDateString("pl-PL", { day: "numeric", month: "short" });
-    l.append(el("div", "s", [d, isInc ? "przychód" : t.category, nameFor(t)].filter(Boolean).join(" · ")));
+    l.append(el("div", "s", [d, isInc ? "przychód" : t.category, nameFor(t), t.recId ? "stały" : ""].filter(Boolean).join(" · ")));
     const amt = el("div", "amt " + (isInc ? "pos" : ""), (isInc ? "+" : "−") + fmt(t.amountCents));
     item.append(l, amt);
     item.addEventListener("click", () => openDialog(t));
@@ -581,7 +599,7 @@ function renderStats() {
   const buckets = Array.from({ length: isYear ? 12 : daysInMonth }, () => ({ inc: 0, exp: 0 }));
 
   let income = 0, expense = 0;
-  const byCat = new Map(), byPerson = new Map();
+  const byCat = new Map(), byPerson = new Map(), byPersonCat = new Map();
   for (const t of txs) {
     const d = new Date(t.date + "T12:00:00");
     const b = buckets[isYear ? d.getMonth() : d.getDate() - 1];
@@ -592,6 +610,9 @@ function renderStats() {
       byCat.set(t.category, (byCat.get(t.category) || 0) + t.amountCents);
       const who = nameFor(t) || "Nieznane";
       byPerson.set(who, (byPerson.get(who) || 0) + t.amountCents);
+      if (!byPersonCat.has(who)) byPersonCat.set(who, new Map());
+      const pc = byPersonCat.get(who);
+      pc.set(t.category, (pc.get(t.category) || 0) + t.amountCents);
     }
   }
   const balance = income - expense;
@@ -708,8 +729,8 @@ function renderStats() {
   }
 
   // --- kto ile wydał ---
-  if (byPerson.size >= 2) {
-    const card = block("Kto ile wydał");
+  if (byPerson.size >= 1) {
+    const card = block("Kto ile wydaje");
     [...byPerson.entries()].sort((a, b) => b[1] - a[1]).forEach(([who, cents]) => {
       const row = el("div", "cat-row");
       const top = el("div", "top");
@@ -719,6 +740,14 @@ function renderStats() {
       fill.style.width = (cents / expense) * 100 + "%";
       bar.append(fill);
       row.append(top, bar);
+      const favs = [...(byPersonCat.get(who) || new Map()).entries()]
+        .sort((a, b) => b[1] - a[1]).slice(0, 3)
+        .map(([c, v]) => `${c} ${fmt(v)}`).join(" · ");
+      if (favs) {
+        const line = el("div", "muted small", favs);
+        line.style.marginTop = "6px";
+        row.append(line);
+      }
       card.append(row);
     });
   }
@@ -741,6 +770,369 @@ function renderStats() {
     body.append(list);
   }
 }
+
+// ---------- Stałe pozycje (wydatki i przychody co miesiąc) ----------
+function fillCatSelect(sel, selected) {
+  sel.replaceChildren();
+  const cats = !selected || state.categories.includes(selected) ? state.categories : [...state.categories, selected];
+  for (const c of cats) {
+    const o = document.createElement("option");
+    o.value = o.textContent = c;
+    sel.append(o);
+  }
+  if (selected) sel.value = selected;
+}
+
+function renderRecurring() {
+  const box = $("rec-list");
+  box.replaceChildren();
+  if (!state.recurring.length) { box.append(el("div", "muted small", "Brak stałych pozycji.")); return; }
+  for (const r of state.recurring) {
+    const isInc = r.type === "income";
+    const item = el("div", "item");
+    const l = el("div", "l");
+    l.append(el("div", "t", r.note));
+    l.append(el("div", "s", `${isInc ? "przychód" : r.category} · ${r.day}. dnia miesiąca`));
+    item.append(l, el("div", "amt " + (isInc ? "pos" : ""), (isInc ? "+" : "−") + fmt(r.amountCents)));
+    item.addEventListener("click", () => openRecDialog(r));
+    box.append(item);
+  }
+}
+
+function setRecType(type) {
+  state.recType = type;
+  for (const b of $("rec-type-seg").children) b.classList.toggle("on", b.dataset.type === type);
+  $("r-cat-label").classList.toggle("hidden", type === "income");
+}
+$("rec-type-seg").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-type]");
+  if (b) setRecType(b.dataset.type);
+});
+
+function openRecDialog(r) {
+  state.editingRec = r?.id || null;
+  $("rec-title").textContent = r ? "Edytuj stałą pozycję" : "Nowa stała pozycja";
+  $("r-delete").classList.toggle("hidden", !r);
+  $("r-start-label").classList.toggle("hidden", !!r);
+  fillCatSelect($("r-category"), r?.category);
+  $("r-amount").value = r ? (r.amountCents / 100).toFixed(2).replace(".", ",") : "";
+  $("r-note").value = r?.note || "";
+  $("r-day").value = r?.day || 1;
+  $("r-start").value = "next";
+  setRecType(r?.type || "expense");
+  $("dlg-rec").showModal();
+}
+$("rec-add").addEventListener("click", () => openRecDialog(null));
+$("r-cancel").addEventListener("click", () => $("dlg-rec").close());
+
+function saveRecurring(list) {
+  state.recurring = list;
+  updateDoc(doc(db, "households", state.householdId), { recurring: JSON.parse(JSON.stringify(list)) })
+    .catch((err) => { console.error(err); toast("Nie udało się zapisać"); });
+  renderRecurring();
+}
+
+$("rec-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const cents = parseAmountToCents($("r-amount").value);
+  if (!cents) { toast("Wpisz poprawną kwotę"); return; }
+  const note = $("r-note").value.trim();
+  if (!note) { toast("Wpisz nazwę"); return; }
+  const day = Math.min(31, Math.max(1, parseInt($("r-day").value, 10) || 1));
+  const type = state.recType;
+  const base = {
+    type, amountCents: cents, note, day,
+    category: type === "income" ? "Przychód" : $("r-category").value
+  };
+  if (state.editingRec) {
+    saveRecurring(state.recurring.map((r) => (r.id === state.editingRec ? { ...r, ...base } : r)));
+  } else {
+    const now = new Date();
+    const startMonth = $("r-start").value === "this"
+      ? monthKeyOf(now)
+      : monthKeyOf(new Date(now.getFullYear(), now.getMonth() + 1, 1));
+    saveRecurring([...state.recurring, {
+      id: randomCode(10), ...base, startMonth, by: myName(), byUid: state.user.uid
+    }]);
+  }
+  $("dlg-rec").close();
+  toast("Zapisano");
+  runRecurring();
+});
+
+$("r-delete").addEventListener("click", () => {
+  if (!state.editingRec) return;
+  if (!confirm("Usunąć tę stałą pozycję?\n\nWpisy, które już się dodały, zostaną na liście.")) return;
+  saveRecurring(state.recurring.filter((r) => r.id !== state.editingRec));
+  $("dlg-rec").close();
+  toast("Usunięto");
+});
+
+// Dodaje wpisy za miesiące, w których dzień płatności już minął. Aplikacja nie działa w tle,
+// więc dzieje się to przy otwarciu. Identyfikator wpisu jest stały, więc nic się nie zdubluje.
+async function runRecurring() {
+  if (state.recRunning || !state.householdId) return;
+  state.recRunning = true;
+  try {
+    const col = collection(db, "households", state.householdId, "transactions");
+    const last = new Map();
+    let added = 0;
+    for (const r of state.recurring) {
+      for (const due of recurringDue(r)) {
+        const ref = doc(col, `rec_${r.id}_${due.key}`);
+        if (!(await getDoc(ref)).exists()) {
+          setDoc(ref, {
+            type: r.type, amountCents: r.amountCents, category: r.category, note: r.note,
+            date: due.date, by: r.by || "", byUid: r.byUid || "", recId: r.id,
+            createdAt: serverTimestamp()
+          }).catch(console.error);
+          added++;
+        }
+        last.set(r.id, due.key);
+      }
+    }
+    if (last.size) {
+      state.recurring = state.recurring.map((r) => (last.has(r.id) ? { ...r, lastMonth: last.get(r.id) } : r));
+      updateDoc(doc(db, "households", state.householdId), { recurring: JSON.parse(JSON.stringify(state.recurring)) })
+        .catch(console.error);
+      renderRecurring();
+    }
+    if (added) toast(added === 1 ? "Dodano 1 stały wpis" : `Dodano stałe wpisy: ${added}`);
+  } catch (err) {
+    console.error(err); // np. brak internetu, spróbujemy przy następnym otwarciu
+  } finally {
+    state.recRunning = false;
+  }
+}
+
+// ---------- Szukanie i filtrowanie ----------
+function searchRange() {
+  const scope = $("s-scope").value;
+  const y = state.month.getFullYear(), m = state.month.getMonth();
+  if (scope === "month") return [ymd(new Date(y, m, 1)), ymd(new Date(y, m + 1, 1))];
+  if (scope === "year") return [`${y}-01-01`, `${y + 1}-01-01`];
+  return null;
+}
+
+function subscribeSearch() {
+  state.search.unsub?.();
+  state.search.txs = [];
+  const col = collection(db, "households", state.householdId, "transactions");
+  const r = searchRange();
+  const q = r
+    ? query(col, where("date", ">=", r[0]), where("date", "<", r[1]), orderBy("date", "desc"))
+    : query(col, orderBy("date", "desc"));
+  state.search.unsub = onSnapshot(q, (snap) => {
+    state.search.txs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    refreshSearchFilters();
+    renderSearch();
+  }, (err) => { console.error(err); toast("Błąd wyszukiwania"); });
+  renderSearch();
+}
+
+function fillFilter(sel, first, values) {
+  const cur = sel.value;
+  sel.replaceChildren();
+  const o0 = document.createElement("option");
+  o0.value = ""; o0.textContent = first;
+  sel.append(o0);
+  for (const v of values) {
+    const o = document.createElement("option");
+    o.value = o.textContent = v;
+    sel.append(o);
+  }
+  sel.value = values.includes(cur) ? cur : "";
+}
+
+function refreshSearchFilters() {
+  const txs = state.search.txs;
+  const cats = [...new Set([...state.categories, ...txs.map((t) => t.category)])].filter(Boolean);
+  const who = [...new Set(txs.map((t) => nameFor(t)).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pl"));
+  fillFilter($("s-cat"), "Wszystkie kategorie", cats);
+  fillFilter($("s-who"), "Wszystkie osoby", who);
+}
+
+function renderSearch() {
+  const q = norm($("s-q").value.trim());
+  const type = $("s-type").value, cat = $("s-cat").value, who = $("s-who").value;
+  const rows = state.search.txs.filter((t) =>
+    (!type || t.type === type) && (!cat || t.category === cat) && (!who || nameFor(t) === who) &&
+    (!q || norm([t.note, t.category, nameFor(t)].join(" ")).includes(q)));
+
+  let inc = 0, exp = 0;
+  for (const t of rows) { if (t.type === "income") inc += t.amountCents; else exp += t.amountCents; }
+  $("s-summary").textContent = rows.length
+    ? `${rows.length} wyników · wydatki ${fmt(exp)} · przychody ${fmt(inc)}`
+    : "Brak wyników";
+
+  const list = $("s-list");
+  list.replaceChildren();
+  for (const t of rows.slice(0, 200)) {
+    const isInc = t.type === "income";
+    const item = el("div", "item");
+    const l = el("div", "l");
+    l.append(el("div", "t", t.note || (isInc ? "Przychód" : t.category)));
+    const d = new Date(t.date + "T12:00:00").toLocaleDateString("pl-PL", { day: "numeric", month: "short", year: "numeric" });
+    l.append(el("div", "s", [d, isInc ? "przychód" : t.category, nameFor(t), t.recId ? "stały" : ""].filter(Boolean).join(" · ")));
+    item.append(l, el("div", "amt " + (isInc ? "pos" : ""), (isInc ? "+" : "−") + fmt(t.amountCents)));
+    item.addEventListener("click", () => openDialog(t));
+    list.append(item);
+  }
+  if (rows.length > 200) list.append(el("div", "empty", "Pokazano pierwsze 200 wyników. Zawęź wyszukiwanie."));
+}
+
+$("open-search").addEventListener("click", () => {
+  $("s-q").value = ""; $("s-scope").value = "month"; $("s-type").value = "";
+  $("s-cat").value = ""; $("s-who").value = "";
+  $("dlg-search").showModal();
+  subscribeSearch();
+});
+$("s-close").addEventListener("click", () => $("dlg-search").close());
+$("dlg-search").addEventListener("close", () => { state.search.unsub?.(); state.search.unsub = null; });
+$("s-q").addEventListener("input", renderSearch);
+for (const id of ["s-type", "s-cat", "s-who"]) $(id).addEventListener("change", renderSearch);
+$("s-scope").addEventListener("change", subscribeSearch);
+
+// ---------- Eksport CSV, kopia zapasowa, przywracanie ----------
+let exportFile = null;
+
+async function fetchAllTx() {
+  const snap = await getDocs(query(collection(db, "households", state.householdId, "transactions"), orderBy("date", "asc")));
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+async function prepareExport(kind) {
+  const status = $("x-status");
+  $("x-ready").classList.add("hidden");
+  exportFile = null;
+  status.textContent = "Pobieram dane…";
+  try {
+    const txs = await fetchAllTx();
+    const stamp = ymd(new Date());
+    let name, mime, text;
+    if (kind === "csv") {
+      name = `budzet-${stamp}.csv`; mime = "text/csv";
+      text = buildCsv(txs, nameFor);
+    } else {
+      name = `budzet-kopia-${stamp}.json`; mime = "application/json";
+      // w kopii celowo nie ma kodu budżetu (to klucz dostępu do waszych danych)
+      text = JSON.stringify({
+        app: "budzet", version: 1, exportedAt: new Date().toISOString(),
+        categories: state.categories,
+        recurring: state.recurring,
+        transactions: txs.map((t) => ({
+          id: t.id, type: t.type, amountCents: t.amountCents, category: t.category, note: t.note || "",
+          date: t.date, by: nameFor(t), byUid: t.byUid || "", recId: t.recId || "",
+          createdAtMs: t.createdAt?.toMillis?.() ?? null
+        }))
+      }, null, 1);
+    }
+    exportFile = { name, blob: new Blob([text], { type: mime }) };
+    $("x-info").textContent = `${name} · ${txs.length} transakcji`;
+    $("x-ready").classList.remove("hidden");
+    status.textContent = "";
+  } catch (err) {
+    console.error(err);
+    status.textContent = "Nie udało się pobrać danych. Sprawdź połączenie z internetem.";
+  }
+}
+
+$("open-export").addEventListener("click", () => {
+  exportFile = null;
+  $("x-ready").classList.add("hidden");
+  $("x-status").textContent = "";
+  $("dlg-export").showModal();
+});
+$("x-close").addEventListener("click", () => $("dlg-export").close());
+$("x-csv").addEventListener("click", () => prepareExport("csv"));
+$("x-json").addEventListener("click", () => prepareExport("json"));
+
+// Zapis w osobnym kliknięciu: arkusz udostępniania w iPhonie wymaga bezpośredniego dotknięcia
+$("x-save").addEventListener("click", async () => {
+  if (!exportFile) return;
+  const file = new File([exportFile.blob], exportFile.name, { type: exportFile.blob.type });
+  try {
+    if (navigator.canShare?.({ files: [file] })) {
+      await navigator.share({ files: [file], title: exportFile.name });
+      return;
+    }
+  } catch (err) {
+    if (err.name === "AbortError") return;
+    console.error(err);
+  }
+  const url = URL.createObjectURL(exportFile.blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = exportFile.name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+});
+
+const MONTH_RE = /^\d{4}-\d{2}$/;
+function validRec(r) {
+  return !!r && typeof r === "object" && validDocId(r.id) && (r.type === "expense" || r.type === "income") &&
+    Number.isInteger(r.amountCents) && r.amountCents > 0 && typeof r.category === "string" && r.category.length <= 60 &&
+    typeof r.note === "string" && r.note.length > 0 && Number.isInteger(r.day) && r.day >= 1 && r.day <= 31 &&
+    MONTH_RE.test(r.startMonth || "");
+}
+function cleanRec(r) {
+  const out = {
+    id: r.id, type: r.type, amountCents: r.amountCents, category: r.category, note: r.note.slice(0, 80),
+    day: r.day, startMonth: r.startMonth, by: String(r.by || "").slice(0, 60), byUid: String(r.byUid || "").slice(0, 128)
+  };
+  if (MONTH_RE.test(r.lastMonth || "")) out.lastMonth = r.lastMonth;
+  return out;
+}
+function cleanTx(t) {
+  const out = {
+    type: t.type, amountCents: t.amountCents, category: t.category, date: t.date,
+    note: String(t.note || "").slice(0, 200), by: String(t.by || "").slice(0, 60),
+    byUid: typeof t.byUid === "string" ? t.byUid.slice(0, 128) : "",
+    createdAt: Number.isFinite(t.createdAtMs) ? Timestamp.fromMillis(t.createdAtMs) : serverTimestamp()
+  };
+  if (t.recId) out.recId = String(t.recId).slice(0, 64);
+  return out;
+}
+
+$("x-restore").addEventListener("change", async (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (!file) return;
+  const status = $("x-status");
+  try {
+    const data = JSON.parse(await file.text());
+    if (data?.app !== "budzet" || !Array.isArray(data.transactions)) throw new Error("To nie jest plik kopii zapasowej tej aplikacji.");
+    const txs = data.transactions.filter(validTx);
+    const skipped = data.transactions.length - txs.length;
+    if (!txs.length) throw new Error("W pliku nie ma poprawnych transakcji.");
+    const msg = `Wczytać ${txs.length} transakcji z kopii?\n\nWpisy o tym samym identyfikatorze zostaną nadpisane wersją z kopii.` +
+      (skipped ? `\nPominięte uszkodzone wpisy: ${skipped}.` : "");
+    if (!confirm(msg)) return;
+
+    status.textContent = "Przywracam… nie zamykaj aplikacji.";
+    const col = collection(db, "households", state.householdId, "transactions");
+    for (let i = 0; i < txs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const t of txs.slice(i, i + 400)) {
+        batch.set(validDocId(t.id) ? doc(col, t.id) : doc(col), cleanTx(t));
+      }
+      await batch.commit();
+    }
+
+    const cats = (Array.isArray(data.categories) ? data.categories : [])
+      .filter((c) => typeof c === "string" && c.trim() && c.length <= 60).map((c) => c.trim());
+    if (cats.length) await updateDoc(doc(db, "households", state.householdId), { categories: arrayUnion(...cats) });
+
+    const have = new Set(state.recurring.map((r) => r.id));
+    const recs = (Array.isArray(data.recurring) ? data.recurring : []).filter(validRec).filter((r) => !have.has(r.id)).map(cleanRec);
+    if (recs.length) saveRecurring([...state.recurring, ...recs]);
+
+    status.textContent = `Przywrócono ${txs.length} transakcji.`;
+    toast("Przywrócono dane z kopii");
+  } catch (err) {
+    console.error(err);
+    status.textContent = err instanceof SyntaxError ? "Nie udało się odczytać pliku (to nie jest poprawny JSON)." : (err.message || "Nie udało się przywrócić danych.");
+  }
+});
 
 // ---------- PWA ----------
 if ("serviceWorker" in navigator) {

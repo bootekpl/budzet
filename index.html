@@ -99,7 +99,10 @@
     <h3>Kategorie</h3>
     <div id="cat-list" class="card list"></div>
 
-    <h3>Transakcje</h3>
+    <div class="h-row">
+      <h3>Transakcje</h3>
+      <button class="chip-btn" id="open-search" type="button">🔍 Szukaj</button>
+    </div>
     <div id="tx-list" class="card list"></div>
   </main>
  </div>
@@ -191,13 +194,107 @@
   </form>
   <div id="cat-chips" class="chips"></div>
 
+  <h4>Stałe wydatki</h4>
+  <p class="muted small">Dodają się same co miesiąc w wybranym dniu (np. czynsz, internet, wypłata).</p>
+  <div id="rec-list"></div>
+  <button class="btn" id="rec-add" type="button">+ Dodaj stałą pozycję</button>
+
+  <h4>Dane</h4>
+  <button class="btn" id="open-export" type="button">Eksport i kopia zapasowa</button>
+
   <div class="actions">
     <button class="btn danger" id="logout">Wyloguj</button>
     <button class="btn" id="settings-close">Zamknij</button>
   </div>
 </dialog>
 
-<div id="toast" class="toast"></div>
+<!-- STAŁA POZYCJA -->
+<dialog id="dlg-rec">
+  <form id="rec-form">
+    <h3 id="rec-title">Nowa stała pozycja</h3>
+
+    <div class="seg" id="rec-type-seg">
+      <button type="button" data-type="expense" class="on">Wydatek</button>
+      <button type="button" data-type="income">Przychód</button>
+    </div>
+
+    <label>Kwota (zł)
+      <input id="r-amount" inputmode="decimal" placeholder="0,00" required>
+    </label>
+
+    <label id="r-cat-label">Kategoria
+      <select id="r-category"></select>
+    </label>
+
+    <label>Nazwa
+      <input id="r-note" placeholder="np. Czynsz" maxlength="80" required>
+    </label>
+
+    <label>Dzień miesiąca
+      <input id="r-day" type="number" inputmode="numeric" min="1" max="31" value="1" required>
+    </label>
+    <p class="muted small">W krótszych miesiącach wpis pojawi się ostatniego dnia miesiąca.</p>
+
+    <label id="r-start-label">Zacznij od
+      <select id="r-start">
+        <option value="next">następnego miesiąca</option>
+        <option value="this">tego miesiąca</option>
+      </select>
+    </label>
+
+    <div class="actions">
+      <button type="button" class="btn danger hidden" id="r-delete">Usuń</button>
+      <button type="button" class="btn" id="r-cancel">Anuluj</button>
+      <button type="submit" class="btn primary">Zapisz</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- SZUKANIE -->
+<dialog id="dlg-search">
+  <h3>Szukaj transakcji</h3>
+  <input id="s-q" type="search" placeholder="Opis, kategoria, osoba…" autocomplete="off">
+  <div class="filters">
+    <select id="s-scope" aria-label="Zakres">
+      <option value="month">Ten miesiąc</option>
+      <option value="year">Ten rok</option>
+      <option value="all">Wszystko</option>
+    </select>
+    <select id="s-type" aria-label="Typ">
+      <option value="">Wszystkie typy</option>
+      <option value="expense">Wydatki</option>
+      <option value="income">Przychody</option>
+    </select>
+    <select id="s-cat" aria-label="Kategoria"></select>
+    <select id="s-who" aria-label="Osoba"></select>
+  </div>
+  <div id="s-summary" class="muted small s-summary"></div>
+  <div id="s-list" class="s-list"></div>
+  <div class="actions"><button class="btn" id="s-close" type="button">Zamknij</button></div>
+</dialog>
+
+<!-- EKSPORT / KOPIA -->
+<dialog id="dlg-export">
+  <h3>Eksport i kopia zapasowa</h3>
+  <p class="muted small">Eksport CSV otworzysz w Excelu. Kopia zapasowa (JSON) pozwala odtworzyć wszystkie dane. Warto ją robić raz w miesiącu.</p>
+  <button class="btn" id="x-csv" type="button">Eksport do CSV (Excel)</button>
+  <button class="btn" id="x-json" type="button">Kopia zapasowa (JSON)</button>
+
+  <div id="x-ready" class="x-ready hidden">
+    <div id="x-info" class="muted small"></div>
+    <button class="btn primary" id="x-save" type="button">Zapisz plik</button>
+  </div>
+
+  <h4>Przywróć z kopii</h4>
+  <p class="muted small">Wybierz plik JSON z kopii zapasowej. Brakujące transakcje zostaną dodane, a wpisy o tym samym identyfikatorze nadpisane wersją z kopii. Wymaga internetu.</p>
+  <label class="scan-row"><span>Wybierz plik kopii</span>
+    <input id="x-restore" type="file" accept=".json,application/json">
+  </label>
+  <p id="x-status" class="muted small"></p>
+  <div class="actions"><button class="btn" id="x-close" type="button">Zamknij</button></div>
+</dialog>
+
+<div id="toast" class="toast" popover="manual"></div>
 
 <script type="module" src="app.js"></script>
 </body>

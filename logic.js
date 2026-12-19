@@ -76,3 +76,73 @@ export function extractDate(text, today = new Date()) {
   if (today - dt > 1000 * 60 * 60 * 24 * 366) return null;
   return `${y}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
+
+// ---------- Stałe wydatki ----------
+const p2 = (n) => String(n).padStart(2, "0");
+export const ymdOf = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+export const monthKeyOf = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}`;
+
+// "2026-12" -> "2027-01"
+export function nextMonthKey(key) {
+  const [y, m] = key.split("-").map(Number);
+  return monthKeyOf(new Date(y, m, 1));
+}
+
+// Data wpisu w danym miesiącu; w krótszych miesiącach ostatni dzień miesiąca
+export function recDate(key, day) {
+  const [y, m] = key.split("-").map(Number);
+  const dim = new Date(y, m, 0).getDate();
+  return new Date(y, m - 1, Math.min(day, dim));
+}
+
+// Które miesiące czekają na wpis ze stałej pozycji (tylko do dziś włącznie)
+export function recurringDue(r, today = new Date()) {
+  const out = [];
+  if (!r || r.active === false || !/^\d{4}-\d{2}$/.test(r.startMonth || "")) return out;
+  const day = Math.min(31, Math.max(1, parseInt(r.day, 10) || 1));
+  const todayYmd = ymdOf(today), nowKey = monthKeyOf(today);
+  let key = /^\d{4}-\d{2}$/.test(r.lastMonth || "") ? nextMonthKey(r.lastMonth) : r.startMonth;
+  for (let i = 0; i < 240 && key <= nowKey; i++) {
+    const d = recDate(key, day);
+    if (ymdOf(d) > todayYmd) break;
+    out.push({ key, date: ymdOf(d) });
+    key = nextMonthKey(key);
+  }
+  return out;
+}
+
+// ---------- Szukanie ----------
+// małe litery, bez polskich znaków: "Żabka" == "zabka"
+export function norm(s) {
+  return String(s || "").toLowerCase().replace(/ł/g, "l").normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
+
+// ---------- CSV ----------
+export function csvCell(v, isText) {
+  let s = String(v ?? "");
+  if (isText && /^[=+\-@\t\r]/.test(s)) s = "'" + s; // ochrona przed formułami w Excelu
+  return /[;"\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+}
+
+export function buildCsv(txs, nameFor = (t) => t.by || "") {
+  const rows = [["Data", "Typ", "Kwota", "Kategoria", "Opis", "Osoba", "Stały"]];
+  for (const t of txs) {
+    rows.push([
+      t.date, t.type === "income" ? "Przychód" : "Wydatek",
+      (t.amountCents / 100).toFixed(2).replace(".", ","),
+      t.category, t.note || "", nameFor(t), t.recId ? "tak" : ""
+    ]);
+  }
+  // BOM, żeby Excel poprawnie czytał polskie znaki; średnik jako separator (polski Excel)
+  return "\ufeff" + rows.map((r) => r.map((c, i) => csvCell(c, i >= 3 && i <= 5)).join(";")).join("\r\n");
+}
+
+// ---------- Kopia zapasowa ----------
+export function validTx(t) {
+  return !!t && typeof t === "object" &&
+    (t.type === "expense" || t.type === "income") &&
+    Number.isInteger(t.amountCents) && t.amountCents > 0 && t.amountCents < 1e10 &&
+    typeof t.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(t.date) &&
+    typeof t.category === "string" && t.category.length > 0 && t.category.length <= 60;
+}
+export const validDocId = (s) => typeof s === "string" && /^[A-Za-z0-9_-]{1,100}$/.test(s);
