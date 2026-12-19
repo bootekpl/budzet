@@ -911,7 +911,39 @@ function searchRange() {
   const y = state.month.getFullYear(), m = state.month.getMonth();
   if (scope === "month") return [ymd(new Date(y, m, 1)), ymd(new Date(y, m + 1, 1))];
   if (scope === "year") return [`${y}-01-01`, `${y + 1}-01-01`];
+  if (scope === "custom") {
+    // wartości to "RRRR-MM"; zamiana kolejności, gdy "Od" jest późniejsze niż "Do"
+    let a = $("s-from").value, b = $("s-to").value;
+    if (a > b) [a, b] = [b, a];
+    const [by, bm] = b.split("-").map(Number);
+    return [`${a}-01`, ymd(new Date(by, bm, 1))]; // koniec: pierwszy dzień miesiąca po "Do"
+  }
   return null;
+}
+
+// Lista miesięcy do wyboru: 5 lat wstecz do 12 miesięcy w przód, najnowsze na górze
+function fillMonthPickers() {
+  const now = new Date();
+  const fmtM = new Intl.DateTimeFormat("pl-PL", { month: "long", year: "numeric" });
+  for (const id of ["s-from", "s-to"]) {
+    const sel = $(id);
+    sel.replaceChildren();
+    for (let i = 12; i >= -60; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+      const o = document.createElement("option");
+      o.value = monthKeyOf(d);
+      o.textContent = fmtM.format(d);
+      sel.append(o);
+    }
+  }
+  const cur = monthKeyOf(state.month);
+  $("s-from").value = cur;
+  $("s-to").value = cur;
+}
+
+function updateSearchScope() {
+  $("s-custom").classList.toggle("hidden", $("s-scope").value !== "custom");
+  subscribeSearch();
 }
 
 function subscribeSearch() {
@@ -984,6 +1016,8 @@ function renderSearch() {
 $("open-search").addEventListener("click", () => {
   $("s-q").value = ""; $("s-scope").value = "month"; $("s-type").value = "";
   $("s-cat").value = ""; $("s-who").value = "";
+  fillMonthPickers();
+  $("s-custom").classList.add("hidden");
   $("dlg-search").showModal();
   subscribeSearch();
 });
@@ -991,7 +1025,9 @@ $("s-close").addEventListener("click", () => $("dlg-search").close());
 $("dlg-search").addEventListener("close", () => { state.search.unsub?.(); state.search.unsub = null; });
 $("s-q").addEventListener("input", renderSearch);
 for (const id of ["s-type", "s-cat", "s-who"]) $(id).addEventListener("change", renderSearch);
-$("s-scope").addEventListener("change", subscribeSearch);
+$("s-scope").addEventListener("change", updateSearchScope);
+$("s-from").addEventListener("change", subscribeSearch);
+$("s-to").addEventListener("change", subscribeSearch);
 
 // ---------- Eksport CSV, kopia zapasowa, przywracanie ----------
 let exportFile = null;

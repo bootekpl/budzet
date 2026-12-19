@@ -259,6 +259,7 @@
       <option value="month">Ten miesiąc</option>
       <option value="year">Ten rok</option>
       <option value="all">Wszystko</option>
+      <option value="custom">Wybrany zakres…</option>
     </select>
     <select id="s-type" aria-label="Typ">
       <option value="">Wszystkie typy</option>
@@ -267,6 +268,15 @@
     </select>
     <select id="s-cat" aria-label="Kategoria"></select>
     <select id="s-who" aria-label="Osoba"></select>
+  </div>
+  <div id="s-custom" class="filters hidden">
+    <label class="s-lbl">Od miesiąca
+      <select id="s-from"></select>
+    </label>
+    <label class="s-lbl">Do miesiąca
+      <select id="s-to"></select>
+    </label>
+    <div class="muted small s-hint">Żeby zobaczyć jeden konkretny miesiąc, wybierz go w obu polach.</div>
   </div>
   <div id="s-summary" class="muted small s-summary"></div>
   <div id="s-list" class="s-list"></div>
